@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Latent Reasoning Dynamics</title>
+  <meta name="description" content="Characterizing Latent Reasoning Dynamics in LLMs: token-based reasoning traced as a trajectory over KV-cache states, descending an error landscape." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;800&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./src/style.css" />
+</head>
+<body>
+  <nav class="topnav" aria-label="Sections">
+    <a class="brand" href="#top">Latent Reasoning Dynamics</a>
+    <div class="navlinks">
+      <a href="#method">Method</a>
+      <a href="#field">Error field</a>
+      <a href="#phrases">Phrases</a>
+      <a href="#perturb">Perturbations</a>
+      <a href="#speed">Speed</a>
+      <a href="#seeds">Latent seeds</a>
+      <a href="#cite">Cite</a>
+    </div>
+  </nav>
+
+  <!-- ───────────────────────── HERO ───────────────────────── -->
+  <header id="top" class="hero">
+    <div class="hero-text">
+      <p class="venue">Preprint · 2026</p>
+      <h1>Characterizing Latent Reasoning Dynamics in LLMs</h1>
+      <p class="authors">
+        Prateek Humane<sup>1,2</sup> · Supriyo Chakraborty<sup>3</sup> · Atharv Naphade<sup>4</sup> · Sabmit Sahu<sup>3</sup> · Irina Rish<sup>1,2</sup>
+      </p>
+      <p class="affils"><sup>1</sup>Mila – Québec AI Institute &nbsp; <sup>2</sup>Université de Montréal &nbsp; <sup>3</sup>Capital One &nbsp; <sup>4</sup>Carnegie Mellon University</p>
+      <div class="buttons">
+        <a class="btn" href="https://arxiv.org/abs/2612.02425">Paper</a>
+        <a class="btn ghost" href="#cite">BibTeX</a>
+      </div>
+      <p class="lede">
+        A chain of thought is usually read as text to understand the underlying computation of a model. To understand the underlying dynamics of reasoning, we read it as a <em>trajectory</em>: every token
+        updates the model's KV cache, and a learned encoder places that cache as a point in a
+        low-dimensional state space. Over that space we measure how often the model would be
+        wrong if it stopped there. The result is an <em>error landscape</em>. We analyze how ordianry token based reasoning models descend this landscape giving interpretable connections to looped reasoning models.
+      </p>
+    </div>
+    <figure class="hero-viz">
+      <div id="hero-canvas" class="hero-canvas" role="img" aria-label="Animated 3D error landscape for one MATH-500 problem with a reasoning trajectory moving across it"></div>
+      <div class="hero-side">
+        <div class="hero-meta">
+          <span class="mono" id="hero-depth">t = 0</span>
+          <span class="mono" id="hero-err">E = –</span>
+        </div>
+        <div id="hero-text" class="stream" aria-live="off"></div>
+        <div class="hero-controls">
+          <button class="chip" id="hero-play" aria-pressed="true">Pause</button>
+          <button class="chip" id="hero-next">Another trace</button>
+        </div>
+      </div>
+      <figcaption>
+        DeepSeek-R1-Distill-Qwen-1.5B on a MATH-500 problem. The surface is the smoothed error field
+        <span class="math" data-tex="E(S_t)"></span> over the top two principal components of the latent state.
+        Grey lines are other sampled traces. Phrases are coloured by direction in all latent dimensions (2 pictured above): <span class="tag descend">descend</span> and <span class="tag climb">climb</span>.
+      </figcaption>
+    </figure>
+  </header>
+
+  <main>
+    <!-- ───────────────────────── TL;DR ───────────────────────── -->
+    <section class="tldr" aria-label="Key findings">
+      <article class="card">
+        <h3>Reasoning descends an error gradient</h3>
+        <p>Latent steps align with the local <span class="math" data-tex="-\nabla E"></span> more than chance in every model and task, and about half of that alignment is not explained by depth.</p>
+      </article>
+      <article class="card">
+        <h3>Phrases steer the descent</h3>
+        <p><em>therefore</em>, <em>the answer</em> push the state downhill; <em>think again</em>, <em>double-check</em> push it uphill to explore. Inserting them in random places lead to the same local ascent/descent.</p>
+      </article>
+      <article class="card">
+        <h3>Latent seeds find more minima</h3>
+        <p>Perturbing the initial state in orthogonal latent directions, like random restarts in gradient descent, raises the number of distinct answers and pass@8.</p>
+      </article>
+    </section>
+
+    <!-- ───────────────────────── METHOD ───────────────────────── -->
+    <section id="method" class="chapter wide">
+      <div class="prose">
+        <h2>A chain of thought is a trajectory</h2>
+        <p>
+          The state of an autoregressive transformer after <span class="math" data-tex="t"></span> reasoning tokens is its KV cache
+          over the prefix, <span class="math" data-tex="S_t=(K_{\le t},V_{\le t})"></span>. It is a Markov state: everything the model does next depends
+          only on <span class="math" data-tex="S_t"></span>. One step samples a token and appends its keys and values:
+        </p>
+        <p class="eq math" data-tex="S_{t+1}=F_\theta(S_t,\,y_{t+1}),\qquad y_{t+1}\sim\pi_\theta(\cdot\mid S_t)" data-display="1"></p>
+        <p>
+          The cache grows with every token, so it has no fixed coordinate system. We train a <strong>KV-cache VAE</strong>
+          whose transformer encoder reads the whole prefix and returns a 1024-d latent <span class="math" data-tex="z_t=\mathrm{Enc}_\phi(S_t)"></span>.
+          Besides reconstructing the cache, it is trained so that running the frozen model from the <em>decoded</em> cache continues the
+          trace the way the original cache would. The latent therefore keeps the information that carries the trajectory forward.
+        </p>
+      </div>
+      <figure class="viz-block">
+        <div class="kv-head-row">
+          <span class="badge">Real example</span>
+          <span id="kv-step" class="mono kv-step"></span>
+          <span class="kv-controls">
+            <button class="chip" id="kv-play" aria-pressed="true">Pause</button>
+            <button class="chip" id="kv-stepbtn">Step ›</button>
+            <button class="chip" id="kv-restart">Restart</button>
+          </span>
+        </div>
+        <div id="kv-anim" class="kv-anim" role="img"></div>
+        <figcaption>
+          The first 128 reasoning tokens of a sampled DeepSeek-R1-Distill-Qwen-1.5B trace on MATH-500 #35
+          (“If <span class="math" data-tex="n\equiv 2 \pmod 7"></span>, find the remainder when <span class="math" data-tex="(n+2)(n+4)(n+6)"></span> is divided by 7”).
+          Every token adds a column of keys and values (14,336 numbers each), so the cache has no fixed size; the encoder always reads all of it and
+          returns 1,024 numbers, recorded every 4 tokens.
+        </figcaption>
+      </figure>
+      <div class="prose">
+        <h3>Two fields over the latent space</h3>
+      </div>
+      <div class="field-cards">
+        <article class="field-card err">
+          <p class="fc-kicker">Error field</p>
+          <h4>How often the model would be wrong if it stopped here</h4>
+          <p class="eq math" data-tex="E(S_t)=1-P_\theta(\text{correct}\mid\text{force close at }S_t)" data-display="1"></p>
+          <p>At a state, we force <code>&lt;/think&gt;</code>, sample the answer 16 times, and grade each one.
+            Low <span class="math" data-tex="E"></span> marks a basin: a region of states from which the model already gives the right answer.</p>
+        </article>
+        <article class="field-card flow">
+          <p class="fc-kicker">Flow field</p>
+          <h4>How the model actually moves</h4>
+          <p class="eq math" data-tex="v_t=\frac{\lVert z_{t+\Delta}-z_t\rVert}{\Delta},\qquad u_t=\frac{z_{t+\Delta}-z_t}{\lVert z_{t+\Delta}-z_t\rVert}" data-display="1"></p>
+          <p class="eq math" data-tex="a_t=\cos\!\big(u_t,\,-\nabla\hat E\big)" data-display="1"></p>
+          <p>Latents are recorded every <span class="math" data-tex="\Delta=4"></span> tokens; each step has a speed <span class="math" data-tex="v_t"></span> and a direction
+            <span class="math" data-tex="u_t"></span>. We estimate <span class="math" data-tex="\nabla\hat E"></span> locally (a kernel-weighted linear fit in the top 32 PCs)
+            and score each step by its alignment <span class="math" data-tex="a_t"></span>: positive means downhill.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── ERROR FIELD EXPLORER ───────────────────────── -->
+    <section id="field" class="chapter wide">
+      <div class="prose">
+        <h2>Explore an error landscape</h2>
+        <p>
+          Every point below is a real state of a real trace. Hover over a trajectory to read what the model had written up to that point,
+          and to see the 16 answers it gives if it is forced to stop there. Low-error regions are the basins that traces settle into.
+        </p>
+      </div>
+      <div class="explorer">
+        <div class="explorer-controls" role="group" aria-label="Explorer controls">
+          <button class="chip" id="fx-next">Next problem →</button>
+          <span id="fx-pcount" class="small"></span>
+          <div class="seg" role="radiogroup" aria-label="Which traces">
+            <button class="chip" data-show="all" aria-pressed="true">All traces</button>
+            <button class="chip" data-show="correct" aria-pressed="false">Correct</button>
+            <button class="chip" data-show="wrong" aria-pressed="false">Wrong</button>
+          </div>
+        </div>
+        <p id="fx-question" class="question"></p>
+        <div class="explorer-body">
+          <div class="explorer-plot">
+            <canvas id="fx-canvas" aria-label="Error field with trajectories; hover to inspect states"></canvas>
+            <div class="legend-ramp" id="fx-legend"></div>
+          </div>
+          <aside class="explorer-panel" aria-live="polite">
+            <div class="trace-stepper" role="group" aria-label="Choose a trace">
+              <button class="chip" id="fx-prev-trace" aria-label="Previous trace">‹</button>
+              <span id="fx-trace-label" aria-live="polite"></span>
+              <button class="chip" id="fx-next-trace" aria-label="Next trace">›</button>
+            </div>
+            <div id="fx-state" class="state-card">
+              <p class="hint">Hover over or tap a coloured trajectory.</p>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── PHRASES ───────────────────────── -->
+    <section id="phrases" class="chapter wide">
+      <div class="prose">
+        <h2>Phrases steer exploration and exploitation</h2>
+        <p>
+          Scoring each latent step by the phrase it contains shows that the model uses its own vocabulary to choose a direction.
+          Committing phrases move the state downhill (<em>exploit</em>). Checking and re-planning phrases move it uphill, out of a
+          local minimum (<em>explore</em>).
+        </p>
+      </div>
+      <div class="phrase-viz">
+        <div class="phrase-controls">
+          <input id="ph-search" type="search" placeholder="Find a phrase (e.g. wait, hence)" aria-label="Find a phrase" />
+        </div>
+        <div id="ph-chart" class="chart"></div>
+        <div id="ph-detail" class="phrase-detail" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── PERTURBATION ───────────────────────── -->
+    <section id="perturb" class="chapter wide">
+      <div class="prose">
+        <h2>Knock a trajectory off course</h2>
+        <p>
+          If tokens were only units of compute, 64 tokens from <em>any</em> source would move the state the same way. We cut traces,
+          splice in <span class="math" data-tex="W=64"></span> tokens from a substitute sampler, and return control to the model.
+          On-policy tokens keep descending. Off-policy tokens move orthogonally. Once the model resumes, every arm descends again
+          within about 100 tokens, but not every arm returns to where normal traces are.
+        </p>
+      </div>
+      <div class="perturb-viz">
+        <div class="seg wrap" id="pt-arms" role="radiogroup" aria-label="Injection source"></div>
+        <div id="pt-explain" class="arm-explain"></div>
+        <div id="pt-chart" class="chart"></div>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── SPEED ───────────────────────── -->
+    <section id="speed" class="chapter wide">
+      <div class="prose">
+        <h2>The flow slows with depth, not with the landscape</h2>
+        <p>
+          An energy-descending system slows near a minimum. Latent speed does form a smooth field that resembles the error field,
+          but depth carries the resemblance: depth alone predicts <span class="math" data-tex="\log v_t"></span> with out-of-sample
+          <span class="math" data-tex="R^2=0.80"></span>–<span class="math" data-tex="0.91"></span>, and adding <span class="math" data-tex="E"></span> adds nothing
+          (<span class="math" data-tex="\Delta R^2\le 0.001"></span>). Every trace slows on the same schedule whether or not it has reached the answer.
+          A raw hidden state's speed shows no such structure.
+        </p>
+      </div>
+      <div class="speed-viz">
+        <div class="explorer-controls"><label>Problem <select id="sp-problem"></select></label></div>
+        <div id="sp-grid" class="small-multiples"></div>
+        <p id="sp-stats" class="stats-line"></p>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── LATENT SEEDS ───────────────────────── -->
+    <section id="seeds" class="chapter wide">
+      <div class="prose">
+        <h2>Latent seeds: random restarts for reasoning</h2>
+        <p>
+          In a non-convex landscape, gradient descent from different initializations ends in different minima. We perturb the initial
+          state <span class="math" data-tex="S_0"></span> along 8 orthogonal latent directions (decoded back into the cache) before generating.
+          Compared with temperature sampling, the trajectories spread over more basins and the model gives more distinct answers, and pass@8 matches or beats
+          the baseline and 10 other inference-time diversity methods in most settings.
+        </p>
+      </div>
+      <div class="seeds-viz">
+        <figure class="toy">
+          <div class="toy-head">
+            <span class="badge">Real data</span>
+            <button class="chip" id="toy-replay">Replay</button>
+          </div>
+          <div class="seed-pair">
+            <div class="seed-panel">
+              <h4>Temperature sampling (T = 0.6)</h4>
+              <canvas data-arm="temp" aria-label="Eight temperature-sampled reasoning trajectories over the problem’s error landscape"></canvas>
+            </div>
+            <div class="seed-panel">
+              <h4>Latent seeds</h4>
+              <canvas data-arm="seed" aria-label="Eight latent-seeded reasoning trajectories over the same error landscape"></canvas>
+            </div>
+          </div>
+          <figcaption>R1-1.5B on one MATH-500 problem; light regions are low error. Hollow dots mark where each latent seed starts after its shift.</figcaption>
+        </figure>
+        <div class="table-wrap">
+          <table id="seeds-table" class="data"></table>
+          <p class="table-note">Best other method: the highest score among the 10 other inference-time diversity methods compared in the paper. B = 8 traces per question, 16,384-token budget.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── CITE ───────────────────────── -->
+    <section id="cite" class="chapter">
+      <div class="prose">
+        <h2>Citation</h2>
+        <div class="bibtex-wrap">
+          <pre id="bibtex" class="bibtex">@misc{humane2026characterizinglatentreasoningdynamics,
+      title={Characterizing Latent Reasoning Dynamics in LLMs},
+      author={Prateek Humane and Supriyo Chakraborty and Atharv Naphade and Sabmit Sahu and Irina Rish},
+      year={2026},
+      eprint={2612.02425},
+      archivePrefix={arXiv},
+      primaryClass={cs.LG},
+      url={https://arxiv.org/abs/2612.02425},
+}</pre>
+          <button class="chip" id="copy-bib">Copy</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p>All visualizations are taken from real traces from DeepSeek-R1-Distill-Qwen-1.5B. Other models (Qwen3-4B and Llama-3.1-Nemotron-Nano-4B) shown in the paper.</p>
+  </footer>
+
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
